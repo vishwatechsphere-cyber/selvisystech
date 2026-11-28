@@ -1,0 +1,72 @@
+name: Build Android APK
+
+# Runs every time you upload/commit a change, or when you press "Run workflow".
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Apply the one-time setup password (from the SETUP_PASSWORD secret)
+        env:
+          SETUP_PASSWORD: ${{ secrets.SETUP_PASSWORD }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: node scripts/make-setup-key.js
+
+      - name: Copy the app into the Android project
+        run: npx cap sync android
+
+      - name: Build the signed APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "../SelviSySTech-Billing-Agent-v1.1.${{ github.run_number }}.apk"
+
+      - name: Show the signing fingerprint (SHA-1) for Google Cloud
+        working-directory: android
+        run: |
+          PW=$(grep '^storePassword=' keystore.properties | cut -d= -f2-)
+          echo "=== Copy this SHA1 into Google Cloud → Credentials → Android client ==="
+          keytool -list -v -keystore app/selvisystech-release.jks -storepass "$PW" | grep -E "SHA1:"
+
+      - name: Save the APK (Actions tab)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelviSySTech-Billing-Agent-APK
+          path: SelviSySTech-Billing-Agent-*.apk
+
+      - name: Publish the APK (Releases page)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.${{ github.run_number }}
+          name: SelviSySTech Billing Agent v1.1.${{ github.run_number }}
+          body: Download the .apk below and install it on the phone. Updates install over the old version and keep all data.
+          files: SelviSySTech-Billing-Agent-*.apk
