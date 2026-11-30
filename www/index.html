@@ -563,9 +563,18 @@ function nowIso(){ return new Date().toISOString(); }
 function isoDate(v){ var s = String(v || ''); if (!/^\d{4}-\d{2}-\d{2}/.test(s)) throw new Error('Please select a valid date.'); return s.slice(0, 10); }
 function fail(m){ throw new Error(m); }
 function findBy(t, field, value){ value = up(value); return L(t).filter(function(r){ return up(r[field]) === value; })[0]; }
+/** Next bill number = the smallest number not in use, so a cancelled/deleted bill's number is used again first. */
 function nextPostingNo(){
-  var max = L('Bills').reduce(function(m, b){ return Math.max(m, num(b['Posting No'])); }, 0);
-  return Math.max(max, num(DB.lastPostingNo)) + 1;
+  var used = {};
+  L('Bills').forEach(function(b){ var n = num(b['Posting No']); if (n > 0) used[n] = true; });
+  var n = 1; while (used[n]) n++;
+  return n;
+}
+/** "Please cancel Bill No 50, 49, 48 first" — bills are cancelled from the latest one backwards. */
+function cancelOrderMsg(no, later){
+  var list = later.length <= 12 ? later.join(', ') : later[0] + ' down to ' + later[later.length - 1] + ' (' + later.length + ' bills)';
+  return 'Bill No ' + no + ' cannot be cancelled yet. Bills are cancelled from the latest bill backwards. ' +
+    'Please cancel Bill No ' + list + ' first, then Bill No ' + no + '.';
 }
 function supplierOut(r){
   return {
@@ -774,7 +783,7 @@ var LOCAL = {
     var flowerNames = [];
     lines.forEach(function(r){ if (flowerNames.indexOf(String(r['Flower'])) < 0) flowerNames.push(String(r['Flower'])); });
     var postingNo = nextPostingNo(), billId = 'B-' + uid(), billDate = todayIso();
-    DB.lastPostingNo = postingNo;
+    DB.lastPostingNo = Math.max(num(DB.lastPostingNo), postingNo);
     lput('Bills', {
       'Posting No': postingNo, 'Bill Date': billDate, 'Date Upto': upto, 'Party Code': supplier['Code'],
       'Party Name': supplier['Supplier Name'], 'Area Name': supplier['Area Name'], 'Flower': flowerNames.join(', '),
@@ -837,10 +846,20 @@ var LOCAL = {
     } };
   },
 
+  /** Bills must be cancelled latest-first: returns the later bill numbers that block this one (highest first). */
+  cancelBlockers: function(postingNo){
+    postingNo = num(postingNo);
+    var later = L('Bills').map(function(x){ return num(x['Posting No']); })
+      .filter(function(n){ return n > postingNo; }).sort(function(a, b){ return b - a; });
+    return { ok: true, later: later, message: later.length ? cancelOrderMsg(postingNo, later) : '' };
+  },
+
   cancelBill: async function(postingNo){
     postingNo = num(postingNo);
     var r = L('Bills').filter(function(x){ return num(x['Posting No']) === postingNo; })[0];
     if (!r) fail('Bill ' + postingNo + ' not found.');
+    var block = LOCAL.cancelBlockers(postingNo);
+    if (block.later.length) fail(block.message);
     var freed = 0;
     L('Purchases').forEach(function(x){
       if ((r['Bill ID'] && x['Bill ID'] === r['Bill ID']) || num(x['Posting No']) === postingNo){
@@ -849,7 +868,7 @@ var LOCAL = {
     });
     ldel('Bills', r['Bill ID']);
     await commit();
-    return { ok: true, message: 'BILL NO ' + postingNo + ' CANCELLED. ' + freed + ' PURCHASE ENTR' + (freed === 1 ? 'Y IS' : 'IES ARE') + ' FREE TO EDIT AND POST AGAIN.' };
+    return { ok: true, message: 'BILL NO ' + postingNo + ' CANCELLED. ' + freed + ' PURCHASE ENTR' + (freed === 1 ? 'Y IS' : 'IES ARE') + ' FREE TO EDIT AND POST AGAIN. THE NEXT NEW BILL WILL BE BILL NO ' + nextPostingNo() + '.' };
   },
 
   /** REPORTS → CONSOLIDATED PURCHASE REGISTER: one line per supplier for the period.
@@ -2536,9 +2555,39 @@ function slipPdf(s){
   return { doc: d, name: 'Purchase-Entry-' + safeName(s.partyName) + '-' + s.date + '.pdf' };
 }
 
+/** Ask for the PDF file name before saving (pre-filled with the suggested name). Returns '' if cancelled. */
+function pdfNameBox(name){
+  var base = String(name || 'document.pdf').replace(/\.pdf$/i, '');
+  return new Promise(function(resolve){
+    var bg = el('div', {'class':'modal-bg'});
+    bg.innerHTML = '<div class="msgbox"><div class="mt">Save PDF</div>' +
+      '<div class="mb" style="display:block"><label style="display:block;font-weight:700;margin-bottom:6px" for="pdfNameIn">File name</label>' +
+      '<div style="display:flex;align-items:center;gap:4px"><input id="pdfNameIn" type="text" autocomplete="off" style="flex:1;min-width:0;padding:6px 8px;font-size:14px;border:1px solid #9fb0a3;border-radius:4px">' +
+      '<span>.pdf</span></div><div id="pdfNameErr" style="color:#b00020;font-size:12px;margin-top:6px"></div></div>' +
+      '<div class="ma"><button class="wbtn primary" data-v="1">Save</button><button class="wbtn" data-v="0">Cancel</button></div></div>';
+    bg.firstChild.style.zoom = UIZ;
+    document.body.appendChild(bg);
+    var inp = bg.querySelector('#pdfNameIn');
+    inp.value = base; inp.focus(); inp.select();
+    var done = function(ok){
+      if (!ok){ bg.remove(); resolve(''); return; }
+      var v = inp.value.replace(/\.pdf$/i, '').replace(/[\\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!v){ bg.querySelector('#pdfNameErr').textContent = 'Please type a file name.'; inp.focus(); return; }
+      bg.remove(); resolve(v + '.pdf');
+    };
+    bg.querySelector('[data-v="1"]').addEventListener('click', function(){ done(true); });
+    bg.querySelector('[data-v="0"]').addEventListener('click', function(){ done(false); });
+    bg.addEventListener('keydown', function(e){
+      if (e.key === 'Enter'){ e.preventDefault(); e.stopPropagation(); done(true); }
+      else if (e.key === 'Escape'){ e.preventDefault(); done(false); }
+    });
+  });
+}
+
 /** Save the PDF: phone → Documents/SelviSySTech (+ share), browser → download. */
 async function savePdf(made){
-  var doc = made.doc, name = made.name;
+  var doc = made.doc, name = await pdfNameBox(made.name);
+  if (!name) return;
   if (!isNative()){ doc.save(name); return; }
   var fs = plugin('Filesystem'), share = plugin('Share');
   if (!fs) throw new Error('PDF download is not available in this version. Please install the latest app.');
@@ -2630,6 +2679,10 @@ function billView(state){
       box.querySelectorAll('[data-cancel]').forEach(function(b){
         b.addEventListener('click', async function(){
           var no = b.getAttribute('data-cancel');
+          try {
+            var chk = await api('cancelBlockers', Number(no));
+            if (chk.later && chk.later.length){ msgBox(chk.message, 'warn'); return; }
+          } catch (err){ msgBox(err.message, 'err'); return; }
           if (!(await confirmBox('Cancel Bill No ' + no + '? Its purchase entries will become editable and can be posted again.'))) return;
           b.disabled = true;
           try {
