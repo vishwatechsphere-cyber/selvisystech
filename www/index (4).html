@@ -384,12 +384,11 @@
       <button>ENTRY</button>
       <div class="dropdown">
         <button data-act="purchaseEntry">PURCHASE ENTRY</button>
-        <button data-act="notShown">PURCHASE ENTRY - 2</button>
+        <button data-act="purchaseEdit">PURCHASE ENTRY - 2</button>
         <button data-act="notShown">PURCHASE RATE CHANGE ENTRY</button>
         <button data-act="notShown">SALES ENTRY</button>
         <button data-act="purchasePosting">PURCHASE BILL GENERATION</button>
         <button data-act="billView">BILL VIEW / CANCEL</button>
-        <button data-act="purchaseEdit">PURCHASE ENTRY EDIT / DELETE</button>
         <hr>
         <button data-act="notShown">PAYMENT ENTRY</button>
         <button data-act="calculator">CALCULATOR <span class="key">F9</span></button>
@@ -2707,11 +2706,11 @@ function billView(state){
 }
 
 /* =====================================================================
-   ENTRY → PURCHASE ENTRY EDIT / DELETE
+   ENTRY → PURCHASE ENTRY - 2 (EDIT / DELETE)
    ===================================================================== */
 function purchaseEdit(state){
   state = state || { from: daysAgoIso(7), to: todayIso(), partyCode: '', partyName: '' };
-  var w = openWin('winPEdit', 'PURCHASE ENTRY EDIT / DELETE',
+  var w = openWin('winPEdit', 'PURCHASE ENTRY - 2 (EDIT / DELETE)',
     '<div class="ph" style="grid-template-columns:auto 160px auto 160px auto 220px auto;max-width:none;justify-content:start">' +
       '<label>From</label><input type="date" data-f="from" value="' + state.from + '">' +
       '<label>To</label><input type="date" data-f="to" value="' + state.to + '">' +
